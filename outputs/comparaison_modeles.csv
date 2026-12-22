@@ -1,0 +1,7 @@
+Modèle,AUC-ROC,AUC-PR,F1,Rappel,Précision,± AUC-PR
+Baseline (aléatoire),0.497,0.203,0.203,0.207,0.199,0.003
+Régression logistique,0.766,0.457,0.488,0.685,0.38,0.028
+Régression logistique + FE,0.839,0.649,0.568,0.728,0.466,0.022
+Random Forest,0.859,0.673,0.613,0.694,0.548,0.019
+LightGBM,0.866,0.702,0.59,0.489,0.745,0.022
+LightGBM + FE,0.865,0.699,0.588,0.489,0.739,0.026
