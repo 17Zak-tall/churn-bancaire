@@ -2,6 +2,26 @@
 
 Une banque perd des clients. Ce projet estime le **risque de départ** de chaque client, puis décide **lesquels contacter** en fonction des coûts.
 
+## Aperçu de l'application
+
+### Vue portefeuille
+![Vue portefeuille](captures/streamlit1.png)
+
+### Liste client à risque
+![Liste client à risque](captures/streamlit2.png)
+
+### Fiche client
+![Fiche client](captures/streamlit3.png)
+
+
+**[Tester l'application en ligne](https://churn-bancaire-zqeumalj5mhbeak9asnbdz.streamlit.app)**
+
+*La démo utilise des clients simulés.*
+
+
+### Courbe de gain
+![Courbe de gain](captures/streamlit4.png)
+
 ## Résultats 
 
 Sur 2 000 clients de test, jamais utilisés pour l'entraînement :
