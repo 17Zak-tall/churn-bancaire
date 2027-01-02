@@ -1,5 +1,5 @@
-"""Pilotage de la rétention client.
-"""
+"""Pilotage de la rétention client : application Streamlit du projet churn."""
+import warnings
 from io import BytesIO
 from pathlib import Path
 
@@ -9,39 +9,64 @@ import pandas as pd
 import plotly.graph_objects as go
 import shap
 import streamlit as st
-from sklearn.metrics import (average_precision_score, precision_score,
-                             recall_score, roc_auc_score)
 from sklearn.model_selection import train_test_split
 
+warnings.filterwarnings("ignore", message="LightGBM binary classifier")
 
-DONNEES = Path("data/churn.csv")
-MODELE = Path("outputs/modele_churn.joblib")
-COURBE = Path("figures/06_seuil.png")
+AUTEUR = "Zakaria Tall"
+GITHUB = "https://github.com/17Zak-tall/churn-bancaire"
+
+RACINE = Path(__file__).parent
+DONNEES = RACINE / "data" / "churn.csv"          
+MODELE = RACINE / "outputs" / "modele_churn.joblib"
+
+
 SEED = 42
 COUT_ACQUISITION, COUT_RETENTION, TAUX_SUCCES = 500, 100, 0.4
-SEUIL_CONTACT = 0.46             
+SEUIL_CONTACT = 0.46
+SEUIL_PRIORITE = 70                             
 
 COULEURS = {"Priorité": "#d62728", "Vigilance": "#ff9f1c", "Stable": "#2ca02c"}
 ICONES = {"Priorité": "🔴", "Vigilance": "🟠", "Stable": "🟢"}
-ACTIONS = {
-    "Priorité": "À contacter en premier",
-    "Vigilance": "À contacter ensuite",
-    "Stable": "Pas de contact",
-}
+ACTIONS = {"Priorité": "à contacter en premier",
+           "Vigilance": "à contacter ensuite",
+           "Stable": "pas de contact"}
 LIBELLES = {"Age": "Âge", "NumOfProducts": "Nombre de produits",
-            "IsActiveMember": "Activité", "Gender": "Genre", "Balance": "Solde",
-            "Geography": "Pays", "EstimatedSalary": "Salaire estimé",
+            "IsActiveMember": "Client actif", "Gender": "Genre",
+            "Balance": "Solde", "Geography": "Pays",
+            "EstimatedSalary": "Salaire estimé",
             "CreditScore": "Score de crédit", "Tenure": "Ancienneté",
             "HasCrCard": "Carte de crédit"}
+TRADUCTIONS = {"France": "France", "Germany": "Allemagne", "Spain": "Espagne",
+               "Female": "Femme", "Male": "Homme"}
 
-st.set_page_config(page_title="Churn bancaire", layout="wide")
+
+def nombre(v):
+    """1234567 -> '1 234 567' (espaces insécables)."""
+    return f"{v:,.0f}".replace(",", "\u00a0")
 
 
 def euros(v):
-    return f"{v:,.0f} €".replace(",", " ")
+    return f"{nombre(v)}\u00a0€"
 
 
-def clients_fictifs(n=2000):
+def pourcent(p):
+    return f"{p * 100:.0f}\u00a0%"
+
+
+def valeur_lisible(variable, valeur):
+    if variable in ("IsActiveMember", "HasCrCard"):
+        return "oui" if valeur == 1 else "non"
+    if variable in ("Balance", "EstimatedSalary"):
+        return euros(valeur)
+    if variable == "Age":
+        return f"{int(valeur)} ans"
+    if variable == "Tenure":
+        return f"{int(valeur)} an" + ("s" if valeur > 1 else "")
+    return TRADUCTIONS.get(valeur, valeur)
+
+
+def clients_simules(n=2000):
     g = np.random.default_rng(SEED)
     solde = np.clip(g.normal(120_000, 30_000, n), 0, 250_000)
     return pd.DataFrame({
@@ -59,216 +84,189 @@ def clients_fictifs(n=2000):
     })
 
 
-@st.cache_resource(show_spinner="Chargement du modèle…")
+@st.cache_data(show_spinner="Calcul des risques…")
 def preparer(contenu):
     if contenu is None:
-        X_test, y_test = clients_fictifs(), None
+        X = clients_simules()
     else:
         df = pd.read_csv(BytesIO(contenu)).drop(columns=["RowNumber", "Surname"])
-        X, y = df.drop(columns="Exited"), df["Exited"]
-        _, X_test, _, y_test = train_test_split(
-            X, y, test_size=0.2, stratify=y, random_state=SEED
-        )
-    ids = X_test.pop("CustomerId")
+        y = df.pop("Exited")
+        _, X, _, _ = train_test_split(df, y, test_size=0.2, stratify=y,
+                                      random_state=SEED)
+    ids = X.pop("CustomerId")
 
     modele = joblib.load(MODELE)
-
-    clients = X_test.copy()
+    clients = X.copy()
     clients.insert(0, "CustomerId", ids)
-    if y_test is not None:
-        clients["parti"] = y_test
-    clients["proba"] = modele.predict_proba(X_test)[:, 1]
+    clients["proba"] = modele.predict_proba(X)[:, 1]
 
-    transforme = modele[:-1].transform(X_test)
     noms = [n.split("__")[1] for n in modele[:-1].get_feature_names_out()]
-    valeurs = shap.TreeExplainer(modele[-1]).shap_values(transforme)
+    valeurs = shap.TreeExplainer(modele[-1]).shap_values(modele[:-1].transform(X))
     if isinstance(valeurs, list):
         valeurs = valeurs[1]
-    sv = pd.DataFrame(valeurs, columns=noms, index=X_test.index)
-    sv["Geography"] = sv.filter(like="Geography_").sum(axis=1)
-    sv = sv.drop(columns=[c for c in sv if c.startswith("Geography_")])
-    sv = sv.rename(columns={"Gender_Male": "Gender"})
+    sv = pd.DataFrame(valeurs, columns=noms, index=X.index)
+    pays = [c for c in sv if c.startswith("Geography_")]
+    sv["Geography"] = sv[pays].sum(axis=1)
+    sv = sv.drop(columns=pays).rename(columns={"Gender_Male": "Gender"})
     return clients, sv
 
 
-if not MODELE.exists():
-    st.error(f"Modèle introuvable : {MODELE}")
-    st.stop()
-
-
-if DONNEES.exists():
-    contenu = DONNEES.read_bytes()
-else:
-    with st.sidebar.expander("Utiliser les vraies données (facultatif)"):
-        st.markdown("Fichier [Churn Modelling](https://www.kaggle.com/datasets/"
-                    "shrutimechlearn/churn-modelling)")
-        fichier = st.file_uploader("Fichier CSV", type="csv")
-    contenu = fichier.getvalue() if fichier else None
-
-DEMO = contenu is None
-clients, sv = preparer(contenu)
-clients = clients.copy()
-
-
-def reinitialiser_seuil():
-    st.session_state["seuil_priorite"] = 70
-
-
-st.session_state.setdefault("seuil_priorite", 70)
-st.sidebar.header("Réglages")
-haut = st.sidebar.slider(
-    "Seuil de priorité (rouge) (%)", 46, 95, key="seuil_priorite",
-    help="Répartit les clients contactés entre rouge et orange. "
-         "Ne change ni la liste de contact ni le gain total.",
-) / 100
-st.sidebar.button("Revenir à 70 %", on_click=reinitialiser_seuil,
-                  width="stretch")
-st.sidebar.caption(f"Seuil de contact (fixe) : {SEUIL_CONTACT:.0%}")
-
-
-clients["groupe"] = "Stable"
-clients.loc[clients["proba"] >= SEUIL_CONTACT, "groupe"] = "Vigilance"
-clients.loc[clients["proba"] >= haut, "groupe"] = "Priorité"
-
-
-clients["contacter"] = clients["proba"] >= SEUIL_CONTACT
-
-
-gain = clients["proba"] * TAUX_SUCCES * COUT_ACQUISITION - COUT_RETENTION
-clients["gain_espere"] = gain.where(clients["contacter"], 0)
-
+st.set_page_config(page_title="Churn bancaire · Zakaria Tall", page_icon="🏦")
 
 st.title("Pilotage de la rétention client")
-if DEMO:
-    st.caption("Mode démo · clients simulés")
-portefeuille, fiche, performance = st.tabs(
-    ["Vue portefeuille", "Fiche client", "Performance"]
+
+st.markdown(f"**{AUTEUR}** · [Code et analyse sur GitHub]({GITHUB})")
+
+if not MODELE.exists():
+    st.error("Le modèle est introuvable dans le dossier outputs.")
+    st.stop()
+
+contenu = DONNEES.read_bytes() if DONNEES.exists() else None
+clients, sv = preparer(contenu)
+BASE = "clients simulés" if contenu is None else "clients du jeu de test"
+
+liste_clients, fiche, resultats= st.tabs(
+    ["Clients à contacter","Fiche client", "Résultats"]
 )
 
-with portefeuille:
-    resume = (
-        clients.groupby("groupe")
-        .agg(clients=("proba", "size"), gain=("gain_espere", "sum"))
-        .reindex(list(COULEURS), fill_value=0)
-    )
-    k1, k2, k3 = st.columns(3)
-    k1.metric("Clients analysés" if DEMO else "Clients analysés (jeu de test)",
-              len(clients))
-    k2.metric("Clients à contacter", int(clients["contacter"].sum()))
-    k3.metric("Gain espéré total", euros(clients["gain_espere"].sum()),
-              help="Calculé avec les probabilités du modèle et un taux de "
-                   "succès supposé de 40 %.")
 
-    for col, (nom, r) in zip(st.columns(3), resume.iterrows()):
+
+    
+
+
+with liste_clients:
+    if contenu is None:
+        st.info("Démonstration sur 2 000 profils inventés. Ces montants ne sont "
+                "pas des résultats : ceux-ci sont dans l'onglet « Résultats ».")
+
+    priorite = st.slider(
+        "Priorité à partir de ce risque (%)", 50, 95, SEUIL_PRIORITE,
+        help="Répartit les clients à contacter entre Priorité et Vigilance. "
+             "Leur nombre total et le gain ne changent pas.",
+    )
+
+    clients["groupe"] = np.select(
+        [clients["proba"] >= priorite / 100, clients["proba"] >= SEUIL_CONTACT],
+        ["Priorité", "Vigilance"], default="Stable")
+    contacter = clients["proba"] >= SEUIL_CONTACT
+    gain = clients["proba"] * TAUX_SUCCES * COUT_ACQUISITION - COUT_RETENTION
+    clients["gain_espere"] = gain.where(contacter, 0)
+
+    a, b = st.columns(2)
+    a.metric(f"À contacter, sur {nombre(len(clients))} {BASE}",
+             nombre(contacter.sum()))
+    b.metric("Gain espéré", euros(clients["gain_espere"].sum()))
+
+    effectifs = clients["groupe"].value_counts().reindex(list(COULEURS), fill_value=0)
+    bornes = {
+        "Priorité": f"{priorite} % et plus",
+        "Vigilance": f"de {pourcent(SEUIL_CONTACT)} à moins de {priorite}\u00a0%",
+        "Stable": f"moins de {pourcent(SEUIL_CONTACT)}",
+    }
+    for col, (nom, n) in zip(st.columns(3), effectifs.items()):
         with col.container(border=True):
-            st.subheader(f"{ICONES[nom]} {nom}")
-            st.metric("Clients", int(r["clients"]))
-            st.metric("Gain espéré", euros(r["gain"]))
+            st.metric(f"{ICONES[nom]} {nom}", nombre(n))
+            st.caption(f"Risque : {bornes[nom]}")
 
     barre = go.Figure()
-    for nom, r in resume.iterrows():
-        part = r["clients"] / len(clients)
-        barre.add_bar(y=["Clients"], x=[part], name=nom, orientation="h",
-                      marker_color=COULEURS[nom], text=f"{part:.0%}",
-                      textposition="inside")
-    barre.update_layout(barmode="stack", height=170, xaxis_tickformat=".0%",
-                        margin=dict(l=0, r=0, t=10, b=0),
-                        legend=dict(orientation="h"))
-    st.plotly_chart(barre)
+    for nom, n in effectifs.items():
+        part = n / len(clients)
+        barre.add_bar(y=[""], x=[part], orientation="h", name=nom,
+                      marker_color=COULEURS[nom],
+                      hovertemplate=f"{nom} : {pourcent(part)}<extra></extra>")
+    barre.update_layout(barmode="stack", height=40, showlegend=False,
+                        margin=dict(l=0, r=0, t=0, b=0))
+    barre.update_xaxes(visible=False, range=[0, 1], fixedrange=True)
+    barre.update_yaxes(visible=False, fixedrange=True)
+    st.plotly_chart(barre, config={"displayModeBar": False})
 
-    st.subheader("Liste de contact, par risque décroissant")
-    liste = clients[clients["contacter"]].sort_values("proba", ascending=False)
-    tableau = liste[["CustomerId", "groupe", "proba", "gain_espere"]]
+    selection = clients[contacter].sort_values("proba", ascending=False)
+    tableau = selection[["CustomerId", "groupe", "proba", "gain_espere"]].assign(
+        proba=selection["proba"] * 100)
     st.dataframe(
-        tableau.assign(proba=tableau["proba"] * 100),
-        hide_index=True, width="stretch",
+        tableau, hide_index=True, width="stretch",
         column_config={
             "CustomerId": st.column_config.NumberColumn("Client", format="%d"),
             "groupe": "Groupe",
             "proba": st.column_config.ProgressColumn(
-                "Risque de départ", format="%.0f%%", min_value=0, max_value=100),
-            "gain_espere": st.column_config.NumberColumn(
-                "Gain espéré", format="%.0f €"),
+                "Risque", format="%.0f %%", min_value=0, max_value=100),
+            "gain_espere": st.column_config.NumberColumn("Gain espéré",
+                                                         format="%.0f €"),
         },
     )
-    st.download_button("Télécharger (CSV)", tableau.to_csv(index=False),
+    export = tableau.round({"proba": 1, "gain_espere": 1}).rename(columns={
+        "CustomerId": "client", "proba": "risque_pct",
+        "gain_espere": "gain_espere_eur"})
+    st.download_button("Télécharger la liste (CSV)", export.to_csv(index=False),
                        "liste_contact.csv", "text/csv")
+
+
+
+
+with resultats:
+    st.subheader("Sur 2 000 clients jamais vus par le modèle")
+    a, b, c = st.columns(3)
+    a.metric("Clients à contacter", "287")
+    b.metric("Départs repérés", "218 sur 407")
+    c.metric("Gain estimé", euros(14_900))
+    d, e, f = st.columns(3)
+    d.metric("Précision", "76,0\u00a0%",
+             help="Part des clients contactés qui allaient réellement partir.")
+    e.metric("Rappel", "53,6\u00a0%",
+             help="Part des départs que le modèle repère.")
+    f.metric("AUC-ROC", "0,872",
+             help="Capacité à classer un partant avant un client fidèle "
+                  "(0,5 : hasard ; 1 : parfait).")
+    st.caption(
+        f"Hypothèses, non mesurées : remplacer un client coûte {COUT_ACQUISITION} €, "
+        f"le contacter {COUT_RETENTION} €, et l'offre retient "
+        f"{pourcent(TAUX_SUCCES)} des partants contactés."
+    )
+
+    st.subheader("Comparaison avec d'autres stratégies")
+    st.table(pd.DataFrame(
+        {"Clients contactés": ["0", nombre(2000), "260", "287"],
+         "Gain": [euros(0), "−" + euros(118_600), euros(10_600), euros(14_900)]},
+        index=["Ne contacter personne", "Contacter tout le monde",
+               "Règle manuelle", "Modèle LightGBM"],
+    ))
+
+    st.caption("Règle manuelle : 45 ans et plus et inactif, ou 3 produits et plus.")
+
+    st.subheader(f"Rentabilité du contact selon le seuil de risque")
+    
+    st.table(pd.DataFrame(
+        {"Clients contactés": [nombre(1823), nombre(1121), nombre(1015)],
+         "Gain": [euros(36_300), euros(54_100), euros(53_500)]},
+        index=["29 % (meilleur F1)", "46 % (retenu)", "50 % (seuil théorique)"],
+    ))
+
 
 with fiche:
     ordre = clients.sort_values("proba", ascending=False)["CustomerId"]
-    choix = st.selectbox("Identifiant client (tape pour chercher)", ordre)
+    choix = st.selectbox(
+        "Numéro de client", ordre,
+        help="Classés du plus risqué au moins risqué. Tapez un numéro pour chercher.",
+    )
     index = clients.index[clients["CustomerId"] == choix][0]
-    c = clients.loc[index]
-    nom = c["groupe"]
+    client = clients.loc[index]
+    nom = client["groupe"]
 
-    alerte = {"Priorité": st.error, "Vigilance": st.warning, "Stable": st.success}[nom]
-    alerte(f"{ICONES[nom]} {nom} : probabilité de départ {c['proba']:.0%}")
-    f1, f2, f3 = st.columns(3)
-    f1.metric("Probabilité de départ", f"{c['proba']:.0%}")
-    f2.metric("Gain espéré du contact",
-              euros(c["gain_espere"]) if c["contacter"] else "-")
-    f3.metric("Action", ACTIONS[nom])
+    alerte = {"Priorité": st.error, "Vigilance": st.warning, "Stable": st.success}
+    alerte[nom](f"**{nom}** : {ACTIONS[nom]}", icon=ICONES[nom])
+
+    a, b = st.columns(2)
+    a.metric("Risque de départ", pourcent(client["proba"]))
+    b.metric("Gain espéré du contact",
+             euros(client["gain_espere"]) if client["proba"] >= SEUIL_CONTACT else "—")
 
     st.subheader("Ce qui augmente le plus son risque")
     raisons = sv.loc[index]
-    top = raisons[raisons > 0].nlargest(3)
-    if top.empty:
-        st.write("Aucun facteur n'augmente son risque.")
-    for variable in top.index:
-        valeur = c[variable]
-        if variable in ("IsActiveMember", "HasCrCard"):
-            valeur = "oui" if valeur == 1 else "non"
-        elif variable in ("Balance", "EstimatedSalary"):
-            valeur = euros(valeur)
-        st.write(f"- **{LIBELLES[variable]}** : {valeur}")
-
-with performance:
-    if DEMO:
-        st.caption("Mode démo · clients simulés")
-        st.subheader("Résultats réels sur le jeu de test (2 000 clients)")
-        officiels = {"AUC-ROC": "0.872", "AUC-PR": "0.725",
-                     "Précision": "76.0%", "Rappel": "53.6%",
-                     "Clients contactés": "287", "Départs ciblés": "218 / 407",
-                     "Gain sur le test": "14 900 €"}
-        colonnes = st.columns(4)
-        for i, (libelle, valeur) in enumerate(officiels.items()):
-            colonnes[i % 4].metric(libelle, valeur)
-        if COURBE.exists():
-            st.subheader("Choix du seuil de contact")
-            st.image(str(COURBE))
+    principales = raisons[raisons > 0].nlargest(3)
+    if principales.empty:
+        st.write("Aucune caractéristique n'augmente son risque.")
     else:
-        reel = clients["parti"]
-
-        def gain_reel(seuil):
-            contact = clients["proba"] >= seuil
-            touches = int((contact & (reel == 1)).sum())
-            return (TAUX_SUCCES * COUT_ACQUISITION * touches
-                    - COUT_RETENTION * int(contact.sum()))
-
-        predit = clients["contacter"].astype(int)
-        st.subheader("Qualité du modèle")
-        qualite = {
-            "AUC-ROC": f"{roc_auc_score(reel, clients['proba']):.3f}",
-            "AUC-PR": f"{average_precision_score(reel, clients['proba']):.3f}",
-            "Précision": f"{precision_score(reel, predit):.1%}",
-            "Rappel": f"{recall_score(reel, predit):.1%}",
-        }
-        for col, (libelle, valeur) in zip(st.columns(4), qualite.items()):
-            col.metric(libelle, valeur)
-
-        st.subheader("Impact de la campagne")
-        p1, p2, p3 = st.columns(3)
-        p1.metric("Clients contactés", int(predit.sum()))
-        p2.metric("Départs ciblés", f"{int((predit & reel).sum())} / {int(reel.sum())}")
-        p3.metric("Gain sur le test", euros(gain_reel(SEUIL_CONTACT)))
-
-        st.subheader("Gain selon le seuil de contact")
-        seuils = [i / 100 for i in range(5, 96)]
-        courbe = go.Figure(go.Scatter(x=seuils, y=[gain_reel(x) for x in seuils],
-                                      line=dict(width=3)))
-        courbe.add_vline(x=SEUIL_CONTACT, line_dash="dash", line_color="#d62728",
-                         annotation_text=f"seuil retenu : {SEUIL_CONTACT:.0%}")
-        courbe.update_layout(height=350, xaxis_tickformat=".0%",
-                             xaxis_title="Seuil de contact", yaxis_title="Gain (€)",
-                             margin=dict(l=0, r=0, t=30, b=0))
-        st.plotly_chart(courbe)
+        st.markdown("\n".join(
+            f"- **{LIBELLES[v]}** : {valeur_lisible(v, client[v])}"
+            for v in principales.index))
+    
