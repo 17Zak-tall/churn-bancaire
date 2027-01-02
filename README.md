@@ -25,8 +25,8 @@ Sur 2 000 clients de test, jamais utilisés pour l'entraînement :
 ### Fiche client
 ![Probabilité de départ et principaux facteurs d'un client](captures/streamlit3.png)
 
-### Impact de la campagne
-![Gain selon le seuil de contact](captures/streamlit4.png)
+### Résultats
+![Résultats sur le jeu de test et comparaison des stratégies](captures/streamlit4.png)
 
 ## Résultats
 
